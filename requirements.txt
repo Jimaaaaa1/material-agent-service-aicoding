@@ -1,0 +1,7 @@
+fastapi>=0.115,<1
+httpx>=0.27,<1
+openai>=1.55,<3
+pydantic>=2.9,<3
+pydantic-settings>=2.6,<3
+PyYAML>=6,<7
+uvicorn[standard]>=0.32,<1
