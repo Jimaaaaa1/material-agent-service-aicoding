@@ -35,7 +35,7 @@ INTENT_SKILLS: dict[IntentName, list[str]] = {
     "general": [],
 }
 
-INTENT_TOOLS: dict[IntentName, list[str]] = {
+INTENT_REQUIRED_TOOLS: dict[IntentName, list[str]] = {
     "bom_review": [
         "parse_bom_table",
         "validate_bom_basics",
@@ -171,17 +171,17 @@ def classify_intent(message: str) -> IntentDecision:
     if any(word in text for word in doc_words):
         confidence = 0.84
         skills = list(INTENT_SKILLS["doc_search"])
-        tools = list(INTENT_TOOLS["doc_search"])
+        required_tools = list(INTENT_REQUIRED_TOOLS["doc_search"])
         if has_code_like and any(word in text for word in query_words):
             skills.append("material-query")
-            tools.append("query_material")
+            required_tools.append("query_material")
             confidence = 0.88
         return _decision(
             "doc_search",
             confidence,
             "message asks for documents or evidence",
             skills=skills[:2],
-            required_tools=tools[:2],
+            required_tools=required_tools[:2],
         )
     if has_code_like or any(word in text for word in query_words) or "material" in lowered:
         return _decision(
@@ -234,15 +234,19 @@ def parse_model_intent(payload: Any, fallback: IntentDecision) -> IntentDecision
         missing = [missing]
     raw_skills = payload.get("requiredSkills") or payload.get("skills")
     skills = _valid_items(raw_skills, INTENT_SKILLS[name])
-    raw_tools = payload.get("requiredTools") or payload.get("tools")
-    tools = _valid_items(raw_tools, INTENT_TOOLS[name])
-    if name == "code_generation" and "query_code" in tools and "validate_code_generation_result" not in tools:
-        tools.append("validate_code_generation_result")
+    raw_required_tools = payload.get("requiredTools") or payload.get("tools")
+    required_tools = _valid_items(raw_required_tools, INTENT_REQUIRED_TOOLS[name])
+    if (
+        name == "code_generation"
+        and "query_code" in required_tools
+        and "validate_code_generation_result" not in required_tools
+    ):
+        required_tools.append("validate_code_generation_result")
     return IntentDecision(
         name=name,
         confidence=confidence,
         skills=skills[:2],
-        required_tools=tools,
+        required_tools=required_tools,
         missing_fields=[str(item) for item in missing if str(item).strip()][:5],
         reason=str(payload.get("reason") or "model router decision")[:300],
         source="model",
@@ -263,7 +267,9 @@ def _decision(
         name=name,
         confidence=confidence,
         skills=list(INTENT_SKILLS[name] if skills is None else skills),
-        required_tools=list(INTENT_TOOLS[name] if required_tools is None else required_tools),
+        required_tools=list(
+            INTENT_REQUIRED_TOOLS[name] if required_tools is None else required_tools
+        ),
         missing_fields=list(missing_fields or []),
         reason=reason,
         source=source,

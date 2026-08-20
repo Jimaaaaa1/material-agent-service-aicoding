@@ -9,7 +9,7 @@ import uuid
 from typing import Any
 
 
-DEFAULT_MESSAGE = "请解析 ACQJ40X125-30SB"
+DEFAULT_MESSAGE = "找一个亚德客品牌32*100的无杆缸"
 
 
 def build_parser() -> argparse.ArgumentParser:

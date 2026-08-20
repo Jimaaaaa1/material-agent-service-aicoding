@@ -9,7 +9,7 @@ description: 物料编码纠错：对已有工业物料编码执行固定字符�
 2. 首次调用 `search_material_docs` 时使用完整原始编码作为 `query`。
 3. 证据不足时，第二次检索 normalized_code；仍不足时，只能用已有证据支持的系列名检索“系列名 + 型号表示方法/订购码/编码规则”。最多检索三次。
 4. `*`、`x`、`X` 不能无条件互换；只有资料明确支持该系列的分隔符或字段规则时才能修改。
-5. 每个结构性修改使用 source=`document_rule`，并关联本 task 检索返回的 evidence_id。固定字符修改使用 source=`fixed_symbol`。
+5. 每个结构性修改使用 source=`document_rule`，并关联本 task 检索返回的 evidence_id；不要引用上一轮或其他任务的证据。固定字符修改使用 source=`fixed_symbol`。
 6. 分析完成后调用 `validate_code_result`。valid=false 时按 issues 修正后最多再校验一次。
 7. 证据不足、规则冲突、校验失败或可疑字符无法判断时返回 `needs_review`；该状态不能使用 high 置信度，也不能把候选称为正式订购码。
-8. 组合任务要求“纠错后再解析”时，只有 corrected 或 unchanged 才继续加载 `material-query`；needs_review 时停止确定性推导。
+8. 组合任务要求“纠错后再解析”时，只有 `validate_code_result.safe_to_use=true` 且状态为 corrected 或 unchanged，才继续加载 `material-query` 并用纠正后的单个编码调用 `query_material`；needs_review 时停止确定性推导。

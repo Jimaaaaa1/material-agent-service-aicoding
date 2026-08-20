@@ -105,7 +105,7 @@ async def runtime_error_handler(_: Request, exc: RuntimeError) -> JSONResponse:
 
 @app.get("/api/v1/agent/tools", dependencies=[Depends(verify_service_key)])
 async def list_tools(runtime: AgentRuntime = Depends(get_runtime)) -> dict:
-    return {"tools": runtime.registry.definitions()}
+    return {"tools": runtime.tool_registry.definitions()}
 
 
 @app.get("/api/v1/agent/skills", dependencies=[Depends(verify_service_key)])
@@ -473,7 +473,7 @@ async def diagnostics(
             "search_endpoint": settings.material_search_endpoint,
             "api_key_configured": bool(settings.material_api_key),
         },
-        "tools": runtime.registry.names(),
+        "tools": runtime.tool_registry.names(),
         "skills": runtime.skill_registry.names() if runtime.skill_registry else [],
         "session_storage": "file",
         "service_auth_enabled": bool(settings.service_api_key),

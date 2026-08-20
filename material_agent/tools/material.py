@@ -95,7 +95,7 @@ def _format_evidence_answer(
             if sufficient
             else "证据充分性：不足，最终结论需要人工复核。"
         ),
-        "请只基于以下证据组织最终回答，并保留不确定项：",
+        "请只基于以下证据组织最终回答，并保留不确定项；最终回答必须遵循已加载 Skill 的统一输出模板：",
     ]
     for index, evidence in enumerate(evidences, start=1):
         page = f"，页码 {evidence.page}" if evidence.page is not None else ""

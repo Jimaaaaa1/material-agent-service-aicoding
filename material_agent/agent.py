@@ -214,11 +214,11 @@ def _loads_json_object(text: str) -> dict[str, Any]:
     return payload
 
 
-@dataclass
+@dataclass(init=False)
 class AgentRuntime:
     settings: Settings
     client: Any
-    registry: ToolRegistry
+    tool_registry: ToolRegistry
     sessions: SessionStore
     system_prompt: str
     skill_registry: SkillRegistry | None = None
@@ -226,8 +226,41 @@ class AgentRuntime:
     fallback_model: str = ""
     concurrency_limiter: asyncio.Semaphore | None = None
 
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        client: Any,
+        sessions: SessionStore,
+        system_prompt: str,
+        tool_registry: ToolRegistry | None = None,
+        registry: ToolRegistry | None = None,
+        skill_registry: SkillRegistry | None = None,
+        fallback_client: Any | None = None,
+        fallback_model: str = "",
+        concurrency_limiter: asyncio.Semaphore | None = None,
+    ) -> None:
+        resolved_tool_registry = tool_registry or registry
+        if resolved_tool_registry is None:
+            raise TypeError("AgentRuntime requires tool_registry")
+        self.settings = settings
+        self.client = client
+        self.tool_registry = resolved_tool_registry
+        self.sessions = sessions
+        self.system_prompt = system_prompt
+        self.skill_registry = skill_registry
+        self.fallback_client = fallback_client
+        self.fallback_model = fallback_model
+        self.concurrency_limiter = concurrency_limiter
+
+    @property
+    def registry(self) -> ToolRegistry:
+        """Backward-compatible alias for the tool registry."""
+
+        return self.tool_registry
+
     @classmethod
-    def build_registry(
+    def build_tool_registry(
         cls,
         settings: Settings,
         skill_registry: SkillRegistry | None = None,
@@ -241,28 +274,38 @@ class AgentRuntime:
         material_backend = build_material_backend(settings)
         retrieval_backend = build_retrieval_backend(settings)
         evidence_store = EvidenceStore()
-        registry = ToolRegistry(enforce_skill_loading=True)
-        registry.register(
+        tool_registry = ToolRegistry(enforce_skill_loading=True)
+        tool_registry.register(
             LoadSkillTool(skill_registry, settings.agent_max_skills_per_task)
         )
-        registry.register(ParseBomTableTool())
-        registry.register(ValidateBomBasicsTool())
-        registry.register(NormalizeMaterialCodesBatchTool())
-        registry.register(QueryMaterialBatchTool(material_backend))
-        registry.register(ReviewBomRulesTool())
-        registry.register(NormalizeMaterialCodeTool())
-        registry.register(
+        tool_registry.register(ParseBomTableTool())
+        tool_registry.register(ValidateBomBasicsTool())
+        tool_registry.register(NormalizeMaterialCodesBatchTool())
+        tool_registry.register(QueryMaterialBatchTool(material_backend))
+        tool_registry.register(ReviewBomRulesTool())
+        tool_registry.register(NormalizeMaterialCodeTool())
+        tool_registry.register(
             SearchMaterialDocsTool(
                 retrieval_backend,
                 evidence_store,
                 settings.material_search_max_top_k,
             )
         )
-        registry.register(ValidateCodeResultTool(evidence_store))
-        registry.register(ValidateCodeGenerationResultTool(evidence_store))
-        registry.register(MaterialQueryTool("query_material", material_backend, evidence_store))
-        registry.register(MaterialQueryTool("query_code", material_backend, evidence_store))
-        return registry
+        tool_registry.register(ValidateCodeResultTool(evidence_store))
+        tool_registry.register(ValidateCodeGenerationResultTool(evidence_store))
+        tool_registry.register(MaterialQueryTool("query_material", material_backend, evidence_store))
+        tool_registry.register(MaterialQueryTool("query_code", material_backend, evidence_store))
+        return tool_registry
+
+    @classmethod
+    def build_registry(
+        cls,
+        settings: Settings,
+        skill_registry: SkillRegistry | None = None,
+    ) -> ToolRegistry:
+        """Backward-compatible alias for build_tool_registry."""
+
+        return cls.build_tool_registry(settings, skill_registry)
 
     @classmethod
     def build(cls, settings: Settings) -> "AgentRuntime":
@@ -273,7 +316,7 @@ class AgentRuntime:
             skill_root,
             max_body_chars=settings.agent_skill_max_chars,
         )
-        registry = cls.build_registry(settings, skill_registry)
+        tool_registry = cls.build_tool_registry(settings, skill_registry)
         prompt = f"{MATERIAL_SYSTEM_PROMPT}\n\n{skill_registry.catalog_prompt()}"
         client = AsyncOpenAI(
             api_key=settings.agent_client_api_key,
@@ -290,7 +333,7 @@ class AgentRuntime:
         return cls(
             settings=settings,
             client=client,
-            registry=registry,
+            tool_registry=tool_registry,
             sessions=SessionStore(
                 settings.session_max_messages,
                 settings.session_storage_dir,
@@ -316,7 +359,7 @@ class AgentRuntime:
                     response = await client.chat.completions.create(
                         model=model,
                         messages=messages,
-                        tools=self.registry.definitions(),
+                        tools=self.tool_registry.definitions(),
                         tool_choice="auto",
                         temperature=self.settings.agent_temperature,
                         max_tokens=self.settings.agent_max_tokens,
@@ -362,7 +405,7 @@ class AgentRuntime:
                     response = await client.chat.completions.create(
                         model=model,
                         messages=messages,
-                        tools=self.registry.definitions(),
+                        tools=self.tool_registry.definitions(),
                         tool_choice="auto",
                         temperature=self.settings.agent_temperature,
                         max_tokens=self.settings.agent_max_tokens,
@@ -481,7 +524,7 @@ class AgentRuntime:
                         response = await client.chat.completions.create(
                             model=model,
                             messages=messages,
-                            tools=self.registry.definitions(),
+                            tools=self.tool_registry.definitions(),
                             tool_choice="auto",
                             temperature=self.settings.agent_temperature,
                             max_tokens=self.settings.agent_max_tokens,
@@ -710,7 +753,7 @@ class AgentRuntime:
         return selected
 
     async def aclose(self) -> None:
-        await self.registry.aclose()
+        await self.tool_registry.aclose()
         close = getattr(self.client, "close", None)
         if close:
             await close()
@@ -845,7 +888,7 @@ class AgentRuntime:
         model_rounds_completed = 0
         required_current_turn_tools = _required_current_turn_tools(
             intent,
-            set(self.registry.names()),
+            set(self.tool_registry.names()),
         )
         required_tool_retry_sent = False
         await self.sessions.begin_turn(session_id, message, task_id)
@@ -1194,7 +1237,7 @@ class AgentRuntime:
                             "arguments": arguments,
                         }
                     )
-                    result = await self.registry.execute(
+                    result = await self.tool_registry.execute(
                         call.function.name,
                         arguments,
                         context=ToolContext(

@@ -78,19 +78,19 @@ class Tool(ABC):
 
 class ToolRegistry:
     def __init__(self, *, enforce_skill_loading: bool = False) -> None:
-        self._tools: dict[str, Tool] = {}
+        self._registered_tools: dict[str, Tool] = {}
         self.enforce_skill_loading = enforce_skill_loading
 
     def register(self, tool: Tool) -> None:
-        if tool.name in self._tools:
+        if tool.name in self._registered_tools:
             raise ValueError(f"duplicate tool: {tool.name}")
-        self._tools[tool.name] = tool
+        self._registered_tools[tool.name] = tool
 
     def definitions(self) -> list[dict[str, Any]]:
-        return [tool.definition() for tool in self._tools.values()]
+        return [tool.definition() for tool in self._registered_tools.values()]
 
     def names(self) -> list[str]:
-        return list(self._tools)
+        return list(self._registered_tools)
 
     async def execute(
         self,
@@ -99,7 +99,7 @@ class ToolRegistry:
         *,
         context: ToolContext | None = None,
     ) -> dict[str, Any]:
-        tool = self._tools.get(name)
+        tool = self._registered_tools.get(name)
         if tool is None:
             return {
                 "ok": False,
@@ -133,5 +133,5 @@ class ToolRegistry:
             }
 
     async def aclose(self) -> None:
-        for tool in self._tools.values():
+        for tool in self._registered_tools.values():
             await tool.aclose()
