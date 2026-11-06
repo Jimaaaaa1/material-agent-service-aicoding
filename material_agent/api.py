@@ -50,7 +50,7 @@ async def lifespan(_: FastAPI):
             "app_env": get_settings().app_env,
             "agent_model": get_settings().agent_model,
             "agent_deployment_mode": get_settings().agent_deployment_mode,
-            "material_backend": get_settings().material_tool_backend,
+            "material_backend": "http",
         },
     )
     runtime = get_runtime()
@@ -64,7 +64,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="Material Agent Service",
-    version="0.6.0",
+    version="0.8.0",
     description="Tool-calling agent facade for the material RAG service",
     lifespan=lifespan,
 )
@@ -90,7 +90,8 @@ async def readiness(settings: Settings = Depends(get_settings)):
         "status": "ready",
         "agent_model": settings.agent_model,
         "agent_deployment_mode": settings.agent_deployment_mode,
-        "material_backend": settings.material_tool_backend,
+        "material_backend": "http",
+        "material_search_endpoint": settings.material_search_endpoint,
     }
 
 
@@ -468,7 +469,7 @@ async def diagnostics(
             "tool_result_max_chars": settings.agent_tool_result_max_chars,
         },
         "material": {
-            "backend": settings.material_tool_backend,
+            "backend": "http",
             "api_mode": settings.material_api_mode,
             "search_endpoint": settings.material_search_endpoint,
             "api_key_configured": bool(settings.material_api_key),

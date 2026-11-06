@@ -82,6 +82,7 @@ def test_runtime_builds_for_keyless_local_model(tmp_path):
         "validate_bom_basics",
         "normalize_material_codes_batch",
         "query_material_batch",
+        "query_erp_inventory_batch",
         "review_bom_rules",
         "normalize_material_code",
         "search_material_docs",
@@ -89,6 +90,7 @@ def test_runtime_builds_for_keyless_local_model(tmp_path):
         "validate_code_generation_result",
         "query_material",
         "query_code",
+        "query_erp_inventory",
     ]
     assert runtime.skill_registry is not None
     assert "可用 Skills（仅摘要）" in runtime.system_prompt

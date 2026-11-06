@@ -6,14 +6,14 @@
 
 本轮必须满足：
 
-- 原 `material_ai_project` 不改接口、不迁移模型、不改变现有流量。
+- 原物料项目作为独立 API 服务承载检索和模型依赖，Agent 不再直接导入其 Python 代码。
 - 物料解析、编码生成、字符规范化、纯检索和纠错结果校验注册为具名 Tool。
-- 业务规则拆分为纠错、查询、编码生成和资料检索四个 Skill，并按需加载全文。
+- 业务规则拆分为 BOM 审批、纠错、查询、编码生成和资料检索五个 Skill，并按需加载全文。
 - Agent 模型走 OpenAI-compatible API；远程模式通过环境变量接收密钥，内网本地模式允许无密钥运行。
-- 物料 Tool 同时提供 HTTP 与本地 Python 两种后端。
+- 物料 Tool 统一通过 HTTP 调用外部资料检索 evidence contract。
 - 无 API Key、无 GPU 时仍可执行离线单元测试。
 
-本轮已加入文件持久会话、checkpoint、带 taskId/eventId/title/description 的 Agent SSE 运行事件、纯检索 Tool 和按会话证据校验。暂不包含：Redis、MCP、逐 token 输出、后台管理界面、SSE 断线重放，以及 RAG HTTP 服务侧的纯检索薄接口。
+本轮已加入文件持久会话、checkpoint、带 taskId/eventId/title/description 的 Agent SSE 运行事件、纯检索 Tool 和按会话证据校验。暂不包含：Redis、MCP、逐 token 输出、后台管理界面、SSE 断线重放。
 
 ## 2. 交付结构
 
@@ -28,11 +28,11 @@ material-agent-service/
 │   ├── schemas.py            # API 与 Tool 结果模型
 │   ├── sessions.py           # 文件会话、checkpoint、runtime events
 │   ├── skills.py             # Skill 摘要发现与正文延迟加载
-│   ├── resources/skills/     # 四个随 Wheel 打包的业务 Skill
+│   ├── resources/skills/     # 五个随 Wheel 打包的业务 Skill
 │   └── tools/
 │       ├── base.py           # Tool 协议、运行上下文与注册表
 │       ├── evidence.py       # 规范化、纯检索、证据账本与结果校验
-│       ├── material.py       # 原高层 HTTP/local 双后端
+│       ├── material.py       # query_material/query_code 的 evidence 适配层
 │       └── skill.py          # load_skill Tool 与前端加载事件
 ├── tests/
 ├── Dockerfile
@@ -51,9 +51,9 @@ material-agent-service/
    - 按参数生成编码 → `query_code`；
    - 关键参数不足 → 不调用工具，向用户追问；
    - 普通问候 → 直接回答。
-5. Tool 根据 `MATERIAL_TOOL_BACKEND` 路由：
-   - `http`：调用现有静态或 SSE API；
-   - `local`：首次调用时延迟导入原项目 `rag_service`。
+5. Tool 统一通过 HTTP 调用外部资料检索服务：
+   - `retrieval`：调用 `/api/v1/searchMaterialDocs` 获取 evidence；
+   - `static/stream`：仅作为旧 `/api/v1/queryMaterial*` 问答接口兼容路径。
 6. 纯检索结果被归一化为带 evidenceId 的结构化证据，并按 sessionId 写入有界内存账本。
 7. 校验器拒绝跨会话或不存在的 evidenceId；证据不足时结果降级为 `needs_review`。
 8. Agent 读取 Tool JSON，形成带来源的最终答案。
@@ -63,12 +63,12 @@ material-agent-service/
 
 | 场景 | Agent 模型配置 | Tool 后端 | 用途 |
 |---|---|---|---|
-| 当前推荐 | `remote` 云端 API（必须有 Key） | `http + stream` | 最小生产改动 |
-| 内网模型 | `local` OpenAI-compatible URL（Key 可空） | `http + stream` | 数据不出内网 |
-| 单机联调 | 任一 Agent API | `local` | 直接复用原 RAG |
+| 当前推荐 | `remote` 云端 API（必须有 Key） | `http + retrieval` | Agent 基于 evidence 生成最终回答 |
+| 内网模型 | `local` OpenAI-compatible URL（Key 可空） | `http + retrieval` | 数据不出内网 |
+| 单机联调 | 任一 Agent API | `http + retrieval` | 指向本机启动的资料检索 API |
 | 非流式旧服务 | 任一 | `http + static` | 兼容旧接口 |
 
-Agent 模型的“本地”仍通过 OpenAI-compatible 协议接入，例如 vLLM；物料 RAG 的“本地”则是 Python 直接调用，两者互不绑定。
+Agent 模型的“本地”仍通过 OpenAI-compatible 协议接入，例如 vLLM；物料资料检索不再走 Python 直连，统一作为独立 HTTP API 服务。
 
 ## 5. 上线步骤
 
@@ -83,9 +83,9 @@ Agent 模型的“本地”仍通过 OpenAI-compatible 协议接入，例如 vLL
 
 ### 阶段 B：联调环境
 
-1. 指向测试物料 API，保持 `MATERIAL_API_MODE=stream`。
+1. 指向测试物料资料检索 API，保持 `MATERIAL_API_MODE=retrieval`，统一通过 `/api/v1/searchMaterialDocs` 获取 evidence。
 2. 用现有 RHR/QA 样本构造三类测试：解析、生成、追问。
-3. 对比旧接口与 Agent 最终结论、引用来源和 P95 延迟。
+3. 对比旧接口与 Agent 最终结论、引用来源和 P95 延迟；旧 `/api/v1/queryMaterial*` 只作为回滚基线。
 4. 检查模型是否稳定产生标准 tool call；不稳定时更换支持工具调用的模型或增加兼容解析层。
 
 验收标准：工具选择正确率达到约定阈值；Agent 不凭空回答物料事实；服务错误不会被说成“物料不存在”。
@@ -102,10 +102,10 @@ Agent 模型的“本地”仍通过 OpenAI-compatible 协议接入，例如 vLL
 ### 阶段 D：能力拆分（Agent 侧已完成）
 
 1. Agent 已注册 `normalize_material_code`、`search_material_docs` 和 `validate_code_result`。
-2. local 模式已通过 `rag_service.get_sources()` 复用纯检索。
-3. HTTP 部署仍需在物料项目增加 `/api/v1/searchMaterialDocs` 薄接口；缺失时 Agent 明确返回 `retrieval_endpoint_unavailable`。
+2. HTTP 部署只要求物料项目提供 `/api/v1/searchMaterialDocs` 薄接口；缺失时 Agent 明确返回 `retrieval_endpoint_unavailable`。
+3. 本地直连 `material_ai_project` 的路径已移除；原物料项目应作为独立 API 服务部署。
 4. 编码纠错已形成“字符规范化 → 检索规则 → 证据分析 → 会话证据校验”的可审计链路。
-5. 四个 Skill 已采用“启动只读摘要、任务按需加载正文”的渐进式披露方式；`skill_loaded` 事件可直接用于前端任务时间线。
+5. 五个 Skill 已采用“启动只读摘要、任务按需加载正文”的渐进式披露方式；`skill_loaded` 事件可直接用于前端任务时间线。
 6. 多实例部署时将当前文件会话和内存证据账本替换为 Redis，并增加请求取消、限流和分布式追踪。
 
 ## 6. 回滚方案

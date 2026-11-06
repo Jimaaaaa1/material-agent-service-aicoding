@@ -41,14 +41,16 @@ INTENT_REQUIRED_TOOLS: dict[IntentName, list[str]] = {
         "validate_bom_basics",
         "normalize_material_codes_batch",
         "query_material_batch",
+        "query_erp_inventory_batch",
         "review_bom_rules",
     ],
-    "material_query": ["query_material"],
-    "code_generation": ["query_code", "validate_code_generation_result"],
+    "material_query": ["query_material", "query_erp_inventory"],
+    "code_generation": ["query_code", "validate_code_generation_result", "query_erp_inventory"],
     "code_correction": [
         "normalize_material_code",
         "search_material_docs",
         "validate_code_result",
+        "query_erp_inventory",
     ],
     "doc_search": ["search_material_docs"],
     "general": [],
@@ -236,12 +238,21 @@ def parse_model_intent(payload: Any, fallback: IntentDecision) -> IntentDecision
     skills = _valid_items(raw_skills, INTENT_SKILLS[name])
     raw_required_tools = payload.get("requiredTools") or payload.get("tools")
     required_tools = _valid_items(raw_required_tools, INTENT_REQUIRED_TOOLS[name])
+    if name == "doc_search":
+        required_tools = [
+            tool_name
+            for tool_name in required_tools
+            if tool_name == "search_material_docs"
+        ] or list(INTENT_REQUIRED_TOOLS[name])
     if (
         name == "code_generation"
         and "query_code" in required_tools
         and "validate_code_generation_result" not in required_tools
     ):
         required_tools.append("validate_code_generation_result")
+    for tool_name in INTENT_REQUIRED_TOOLS[name]:
+        if tool_name.startswith("query_erp_inventory") and tool_name not in required_tools:
+            required_tools.append(tool_name)
     return IntentDecision(
         name=name,
         confidence=confidence,
@@ -287,10 +298,12 @@ def _valid_items(value: Any, fallback: list[str]) -> list[str]:
         "validate_code_generation_result",
         "query_material",
         "query_code",
+        "query_erp_inventory",
         "parse_bom_table",
         "validate_bom_basics",
         "normalize_material_codes_batch",
         "query_material_batch",
+        "query_erp_inventory_batch",
         "review_bom_rules",
         "material-bom-review",
         "material-code-correction",

@@ -5,10 +5,8 @@ import hashlib
 import json
 import logging
 import re
-import sys
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from pathlib import Path
 from typing import Any, Literal
 
 import httpx
@@ -280,8 +278,7 @@ class HttpRetrievalBackend(RetrievalBackend):
                     query=query,
                     error_code="retrieval_endpoint_unavailable",
                     error_message=(
-                        "物料服务未提供纯检索接口；请实现 /api/v1/searchMaterialDocs "
-                        "或在本地联调时使用 MATERIAL_TOOL_BACKEND=local"
+                        "物料服务未提供纯检索接口；请实现或启用 /api/v1/searchMaterialDocs"
                     ),
                 )
             response.raise_for_status()
@@ -359,73 +356,6 @@ class HttpRetrievalBackend(RetrievalBackend):
             evidences=evidences,
             sufficient=bool(data.get("sufficient", useful_evidence)) and useful_evidence,
             warnings=warnings,
-        )
-
-
-class LocalRetrievalBackend(RetrievalBackend):
-    """Lazy adapter around material_ai_project's public get_sources method."""
-
-    def __init__(self, settings: Settings) -> None:
-        self.settings = settings
-        self.project_path = settings.material_local_project_path.resolve()
-        self._service: Any = None
-
-    def _load_service(self) -> Any:
-        if self._service is not None:
-            return self._service
-        if not self.project_path.exists():
-            raise RuntimeError(f"本地物料项目不存在：{self.project_path}")
-        project = str(self.project_path)
-        if project not in sys.path:
-            sys.path.insert(0, project)
-        from app.rag_service import rag_service
-
-        self._service = rag_service
-        return self._service
-
-    async def search(
-        self,
-        *,
-        query: str,
-        top_k: int,
-    ) -> RetrievalToolResult:
-        try:
-            service = self._load_service()
-            docs = await service.get_sources(query, history=[])
-        except Exception as exc:
-            return RetrievalToolResult(
-                ok=False,
-                query=query,
-                error_code="local_retrieval_error",
-                error_message=f"本地物料检索失败：{exc}",
-            )
-
-        evidences: list[RetrievalEvidence] = []
-        for doc in list(docs)[:top_k]:
-            metadata = getattr(doc, "metadata", {}) or {}
-            source = str(metadata.get("source", "unknown"))
-            page = _page(metadata.get("page") or metadata.get("page_number"))
-            content = " ".join(str(getattr(doc, "page_content", "")).split())
-            content = content[: self.settings.material_search_max_content_chars]
-            evidences.append(
-                RetrievalEvidence(
-                    evidence_id=_evidence_id(source, page, content),
-                    source=source,
-                    page=page,
-                    content=content,
-                    relevance=_score(metadata.get("relevance_score")),
-                    document_type=metadata.get("document_type"),
-                    match_method=metadata.get("match_method"),
-                    image=None,
-                    pdf=None,
-                )
-            )
-        return RetrievalToolResult(
-            ok=True,
-            query=query,
-            evidences=evidences,
-            sufficient=bool(evidences),
-            warnings=[] if evidences else ["未检索到可用于判断的资料"],
         )
 
 
@@ -929,6 +859,4 @@ class ValidateCodeGenerationResultTool(Tool):
 
 
 def build_retrieval_backend(settings: Settings) -> RetrievalBackend:
-    if settings.material_tool_backend == "local":
-        return LocalRetrievalBackend(settings)
     return HttpRetrievalBackend(settings)

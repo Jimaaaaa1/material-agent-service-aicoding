@@ -7,7 +7,12 @@ from material_agent.agent import AgentRuntime, SessionStore
 from material_agent.config import Settings
 from material_agent.schemas import MaterialToolResult
 from material_agent.skills import SkillRegistry
-from material_agent.tools import MaterialBackend, MaterialQueryTool, ToolRegistry
+from material_agent.tools import (
+    MaterialBackend,
+    MaterialQueryTool,
+    QueryErpInventoryTool,
+    ToolRegistry,
+)
 from material_agent.tools.base import Tool
 
 
@@ -38,6 +43,25 @@ class FakeToolCall:
         }
 
 
+class NamedToolCall:
+    def __init__(self, name, arguments, call_id="call-1"):
+        self.id = call_id
+        self.function = SimpleNamespace(
+            name=name,
+            arguments=json.dumps(arguments),
+        )
+
+    def model_dump(self, exclude_none=True):
+        return {
+            "id": self.id,
+            "type": "function",
+            "function": {
+                "name": self.function.name,
+                "arguments": self.function.arguments,
+            },
+        }
+
+
 class FakeCompletions:
     def __init__(self):
         self.calls = 0
@@ -50,6 +74,27 @@ class FakeCompletions:
             assert any(item.get("role") == "tool" for item in kwargs["messages"])
             message = SimpleNamespace(content="该物料缸径为 40 mm。", tool_calls=[])
         return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+
+class FakeErpBackend:
+    async def query(self, *, model, limit):
+        return {
+            "ok": True,
+            "model": model,
+            "match_count": 1,
+            "summary": {
+                "match_count": 1,
+                "stock_total": 7.0,
+                "available_total": 0.0,
+                "warehouses": ["采购零部件仓库"],
+                "inventory_statuses": ["可用"],
+            },
+            "items": [],
+            "warnings": [],
+        }
+
+    async def aclose(self):
+        return None
 
 
 def test_agent_executes_tool_then_answers():
@@ -151,6 +196,95 @@ def test_agent_requires_current_turn_tool_for_material_query_direct_answer():
     assert "未基于本轮资料的直接回答" not in response.answer
     assert "model_retry" in [item["type"] for item in events]
     assert completions.calls == 3
+
+
+def test_agent_requires_erp_inventory_before_material_answer_when_registered():
+    class MaterialThenDirectThenErpCompletions:
+        def __init__(self):
+            self.calls = 0
+            self.messages_by_call = []
+
+        async def create(self, **kwargs):
+            self.calls += 1
+            self.messages_by_call.append(kwargs["messages"])
+            if self.calls == 1:
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content=None,
+                                tool_calls=[
+                                    NamedToolCall(
+                                        "query_material",
+                                        {"question": "ACQJ32*50-10S"},
+                                        "call-material",
+                                    )
+                                ],
+                            )
+                        )
+                    ]
+                )
+            if self.calls == 2:
+                assert any(item.get("role") == "tool" for item in kwargs["messages"])
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content="漏查 ERP 的直接回答。",
+                                tool_calls=[],
+                            )
+                        )
+                    ]
+                )
+            if self.calls == 3:
+                assert "尚未调用：query_erp_inventory" in kwargs["messages"][-1]["content"]
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content=None,
+                                tool_calls=[
+                                    NamedToolCall(
+                                        "query_erp_inventory",
+                                        {"model": "ACQJ32*50-10S"},
+                                        "call-erp",
+                                    )
+                                ],
+                            )
+                        )
+                    ]
+                )
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content="基于资料和 ERP 库存回答。",
+                            tool_calls=[],
+                        )
+                    )
+                ]
+            )
+
+    registry = ToolRegistry()
+    registry.register(MaterialQueryTool("query_material", FakeBackend()))
+    registry.register(QueryErpInventoryTool(FakeErpBackend()))
+    completions = MaterialThenDirectThenErpCompletions()
+    runtime = AgentRuntime(
+        settings=Settings(_env_file=None, agent_deployment_mode="local"),
+        client=SimpleNamespace(chat=SimpleNamespace(completions=completions)),
+        registry=registry,
+        sessions=SessionStore(20),
+        system_prompt="test",
+    )
+
+    response = asyncio.run(runtime.chat("解析 ACQJ32*50-10S"))
+
+    assert response.answer == "基于资料和 ERP 库存回答。"
+    assert [item.name for item in response.toolTrace] == [
+        "query_material",
+        "query_erp_inventory",
+    ]
+    assert completions.calls == 4
 
 
 def test_agent_blocks_material_query_when_model_never_calls_required_tool():

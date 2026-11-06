@@ -1,6 +1,6 @@
 # Material Agent Service
 
-面向工业物料场景的 Tool-calling Agent。该工程独立于现有生产 RAG，并提供受约束的自主规划能力。当前注册六项工具：
+面向工业物料场景的 Tool-calling Agent。该工程独立于现有生产 RAG，并提供受约束的自主规划能力。当前注册多项工具：
 
 - `load_skill`：按需加载某个业务 Skill 的完整规范；启动时只向模型提供摘要目录。
 - `normalize_material_code`：按固定字符规则规范编码，并标记需要文档判断的可疑字符。
@@ -8,10 +8,12 @@
 - `validate_code_result`：按当前会话的 evidenceId 校验纠错结论。
 - `query_material`：解析物料编码、查询参数与引用；默认只从外部服务检索资料证据，最终答案由 Agent 生成。
 - `query_code`：按系列和技术参数查询或生成物料编码；默认只从外部服务检索资料证据，最终答案由 Agent 生成。
+- `query_erp_inventory`：查询单个型号、订购码或物料编码的 ERP 预览库存；物料解析、纠错和编码生成类回答在最终输出前必须调用。
+- `query_erp_inventory_batch`：批量查询 BOM 或多物料任务的 ERP 预览库存；`material-doc-search` 纯文献检索任务不调用 ERP。
 
-Agent 模型使用 OpenAI-compatible API；物料 Tool 支持 HTTP 与本地 Python 两种后端。工程借鉴 Emperor Agent 的产品化思路，但系统身份、提示词、Skill、接口和数据模型均面向物料业务，不包含 Emperor 人格。
+Agent 模型使用 OpenAI-compatible API；物料资料检索统一走一个 evidence contract，并通过 HTTP 调用外部 `/api/v1/searchMaterialDocs` 服务。旧 `/api/v1/queryMaterial*` 问答接口仅作为 legacy 兼容路径保留。
 
-当前版本：`0.6.0`。
+当前版本：`0.8.0`。
 
 ## 架构与处理流程
 
@@ -24,10 +26,9 @@ Agent 模型使用 OpenAI-compatible API；物料 Tool 支持 HTTP 与本地 Pyt
        -> 已有编码查询：query_material
        -> 按参数求编码：query_code
        -> 开放式资料查询：search_material_docs
-    -> Material Backend
-       -> http/retrieval：调用 /api/v1/searchMaterialDocs 获取资料证据
-       -> http/stream 或 http/static：兼容旧 /api/v1/queryMaterial* 问答接口
-       -> local：延迟导入 ../material_ai_project/app/rag_service.py，并调用 get_sources()
+    -> Material Evidence Backend
+       -> http：调用 /api/v1/searchMaterialDocs 获取资料证据
+       -> legacy static/stream：仅兼容旧 /api/v1/queryMaterial* 问答接口
     -> Agent 汇总答案、错误与资料来源
     -> 持久化会话、checkpoint 与 runtime events
     -> 返回 answer + toolTrace + sessionId
@@ -37,16 +38,19 @@ Agent 模型使用 OpenAI-compatible API；物料 Tool 支持 HTTP 与本地 Pyt
 
 系统不会把所有业务规范永久塞入系统提示词。启动时 `SkillRegistry` 只读取每个 `SKILL.md` 的 `name` 和 `description`；Agent 判断任务后调用 `load_skill`，才会读取所选 Skill 的正文。每个任务默认最多加载两个 Skill，避免上下文膨胀和规则互相干扰。
 
-当前包含：
+当前包含 5 个业务 Skill：
 
+- `material-bom-review`：BOM 审批、结构化解析、批量编码规范化、资料查询和 ERP 库存查询。
 - `material-code-correction`：可疑编码纠错与证据校验流程。
 - `material-query`：已有编码的解析与参数查询。
 - `material-code-generation`：按系列和技术参数生成/匹配编码。
 - `material-doc-search`：开放式资料检索与基于证据的回答。
 
+每个 Skill 的 `name` 和 `description` 写在对应 `SKILL.md` 文件开头的 YAML frontmatter 中。`SkillRegistry` 启动时只读取这两个字段，用于 `/api/v1/agent/skills` 返回目录、拼接系统提示词里的 Skill 摘要，以及限制 `load_skill` 的 `skill_name` 枚举；正文只有在加载该 Skill 时才读取。
+
 例如 `ACQ20*50S` 的典型规划是：`load_skill(material-code-correction)` → `normalize_material_code` → `search_material_docs` → 证据分析 → `validate_code_result` → 输出。即使模型跳过加载步骤，Tool 注册表也会返回 `skill_required`，不会直接执行业务工具。
 
-现有 `material_ai_project/main_stream.py` 和 `main_static.py` 继续独立运行。Agent 服务不加载 FAISS、reranker 或本地大模型；只有配置 `MATERIAL_TOOL_BACKEND=local` 并首次调用 Tool 时，才会加载原项目的本地 RAG。
+资料检索服务作为独立 API 服务运行。Agent 服务不加载 FAISS、reranker、本地大模型或相邻物料项目代码，只通过 HTTP 获取 evidence。
 
 ## 原子纠错工作流
 
@@ -64,9 +68,11 @@ Agent 模型使用 OpenAI-compatible API；物料 Tool 支持 HTTP 与本地 Pyt
 
 检索证据按 sessionId 写入内存中的有界 EvidenceStore。`validate_code_result` 只接受当前会话实际检索到的 evidenceId，避免模型引用不存在或来自其他会话的资料。服务重启后证据账本清空，不影响已持久化的聊天记录。
 
-`query_material` 与 `query_code` 继续保留原工具名，默认使用 `MATERIAL_API_MODE=retrieval`。此时它们只调用外部 `/api/v1/searchMaterialDocs` 拿资料证据，再由主 Agent 基于证据生成答案。`stream/static` 仍可作为旧 RAG 问答兼容模式使用，但不建议作为主 Agent 的默认路径。
+`query_material` 与 `query_code` 继续保留为 Agent 业务工具名，但它们不是独立的外部参考文献接口。默认 `MATERIAL_API_MODE=retrieval` 下，`search_material_docs`、`query_material`、`query_code` 共用同一个 HTTP 资料检索后端，只调用 `/api/v1/searchMaterialDocs`。最终业务回答由主 Agent 基于本轮 evidence 生成。
 
-### HTTP 纯检索契约
+`stream/static` 仍可作为旧 RAG 问答兼容模式使用，但只用于迁移或回滚，不作为新 Agent 主路径。新能力不要再增加第二套参考文献搜索接口。
+
+### 唯一资料检索契约
 
 HTTP 后端要求物料服务提供：
 
@@ -88,12 +94,12 @@ X-API-Key: <material-key>
    - Agent 使用云端或内网 OpenAI-compatible 模型。
    - 物料 Tool 通过 HTTP 调用外部工具服务，默认只使用纯检索能力。
    - 保留原 API，不改变现有前端流量。
-2. **本地联调阶段**
-   - 切换 `MATERIAL_TOOL_BACKEND=local`。
-   - 复用原项目模型、向量库及检索链路，验证直调能力。
+2. **资料检索服务联调阶段**
+   - 独立启动物料资料检索 API 服务。
+   - Agent 通过 `MATERIAL_API_BASE_URL` 和 `MATERIAL_SEARCH_API_PATH` 调用 `/api/v1/searchMaterialDocs`，验证 evidence 契约。
 3. **能力细分阶段（Agent 侧已完成）**
    - 已注册 `normalize_material_code`、`search_material_docs`、`validate_code_result` 原子 Tool。
-   - local 模式已直接复用 `rag_service.get_sources()`；HTTP 模式默认调用 `rag_api_tz` 的纯检索薄接口。
+   - HTTP 模式默认调用 `rag_api_tz` 的纯检索薄接口。
    - 后续可以继续增加资料页读取接口和面向编码生成的专用校验器。
 4. **生产加固阶段**
    - 当前已支持文件会话、checkpoint 和结构化运行事件。
@@ -133,7 +139,6 @@ AGENT_SSE_HEARTBEAT_SECONDS=15
 AGENT_INTENT_ROUTER_MODE=hybrid
 AGENT_INTENT_ROUTER_THRESHOLD=0.8
 
-MATERIAL_TOOL_BACKEND=http
 MATERIAL_API_BASE_URL=http://生产物料服务地址:8080
 MATERIAL_API_KEY=请填写物料服务的key
 MATERIAL_API_MODE=retrieval
@@ -142,18 +147,26 @@ MATERIAL_API_RETRIES=1
 MATERIAL_SEARCH_API_PATH=/api/v1/searchMaterialDocs
 MATERIAL_SEARCH_MAX_CONTENT_CHARS=1200
 MATERIAL_SEARCH_MAX_TOP_K=8
+
+ERP_INVENTORY_ENDPOINT=http://192.168.96.139:8029/lak/open/tanaka/previewInventory
+ERP_INVENTORY_DEFAULT_LIMIT=2000
+ERP_INVENTORY_TIMEOUT=30
+ERP_INVENTORY_CONNECT_TIMEOUT=10
+ERP_INVENTORY_RETRIES=1
 ```
 
-默认 `retrieval` 表示主 Agent 负责业务回答，外部服务只返回检索证据。如果确实需要回到旧的外部 RAG 问答兼容路径，可以切换为流式或非流式：
+默认 `retrieval` 表示主 Agent 负责业务回答，外部物料服务只返回检索证据。这是推荐且唯一的新 Agent 资料检索路径；`query_material`、`query_code` 和 `search_material_docs` 都会基于同一个 evidence contract 工作。
+
+如果确实需要回到旧的外部 RAG 问答兼容路径，可以临时切换为流式或非流式：
 
 ```dotenv
-MATERIAL_API_MODE=stream  # 旧流式问答兼容
+MATERIAL_API_MODE=stream  # legacy：旧流式问答兼容
 ```
 
 或：
 
 ```dotenv
-MATERIAL_API_MODE=static  # 旧非流式问答兼容
+MATERIAL_API_MODE=static  # legacy：旧非流式问答兼容
 ```
 
 ## 模型接口配置
@@ -190,7 +203,7 @@ AGENT_FALLBACK_API_KEY=与 material-llm-service 的 SERVICE_API_KEY 相同
 
 `local` 模式允许空密钥，程序会在内部向 OpenAI SDK 提供兼容占位值，不会访问任何外部 API。若内网模型网关本身启用了鉴权，仍应填写对应的 API Key。`remote` 模式会拒绝空密钥，防止生产配置错误。
 
-模型服务需要开启 vLLM 内置自动工具解析，例如 `ENABLE_AUTO_TOOL_CHOICE=true` 并配置匹配模型的 `TOOL_CALL_PARSER`。主项目会继续通过 `tools` 和 `tool_choice=auto` 让模型选择工具。Agent 模型来源与物料 Tool 的 `http/local` 后端是两组独立配置。
+模型服务需要开启 vLLM 内置自动工具解析，例如 `ENABLE_AUTO_TOOL_CHOICE=true` 并配置匹配模型的 `TOOL_CALL_PARSER`。主项目会继续通过 `tools` 和 `tool_choice=auto` 让模型选择工具。Agent 模型来源与外部物料资料检索服务是两组独立配置。
 
 ## 启动
 
@@ -476,15 +489,6 @@ AGENT_FALLBACK_API_KEY=请填写
 ```
 
 主模型请求失败后会尝试备用模型。工具结果超过 `AGENT_TOOL_RESULT_MAX_CHARS` 时保留首尾并截断；资料页 Base64 图片不会发送给 Agent 模型。
-
-## 本地物料后端
-
-```dotenv
-MATERIAL_TOOL_BACKEND=local
-MATERIAL_LOCAL_PROJECT_PATH=D:/agent/material_ai_project
-```
-
-本地模式下，如果 `MATERIAL_API_MODE=retrieval`，高层查询工具和纯检索工具都会调用原项目 `rag_service.get_sources()`；如果切换到 `stream/static` 兼容模式，高层查询工具会调用原项目 `rag_service.generate_response()`。因此运行环境必须拥有原物料项目的完整 CUDA、FAISS、LangChain、模型文件和系统依赖。Agent 自身无需复制这些依赖。
 
 ## 服务测试脚本
 

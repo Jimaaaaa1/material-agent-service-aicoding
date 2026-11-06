@@ -339,7 +339,6 @@ def test_build_material_backend_uses_retrieval_mode():
     settings = Settings(
         _env_file=None,
         agent_deployment_mode="local",
-        material_tool_backend="http",
         material_api_mode="retrieval",
     )
 
@@ -347,6 +346,24 @@ def test_build_material_backend_uses_retrieval_mode():
 
     assert isinstance(backend, RetrievalMaterialBackend)
     asyncio.run(backend.aclose())
+
+
+def test_build_material_backend_reuses_shared_retrieval_backend():
+    class SharedRetrievalBackend(RetrievalBackend):
+        async def search(self, *, query, top_k):
+            return RetrievalToolResult(ok=True, query=query)
+
+    settings = Settings(
+        _env_file=None,
+        agent_deployment_mode="local",
+        material_api_mode="retrieval",
+    )
+    retrieval_backend = SharedRetrievalBackend()
+
+    backend = build_material_backend(settings, retrieval_backend)
+
+    assert isinstance(backend, RetrievalMaterialBackend)
+    assert backend.retrieval_backend is retrieval_backend
 
 
 def test_retrieval_query_code_records_evidence_for_generation_validator():

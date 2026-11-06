@@ -58,9 +58,10 @@ class Settings(BaseSettings):
     agent_fallback_base_url: str = ""
     agent_fallback_api_key: str = ""
 
-    material_tool_backend: Literal["http", "local"] = "http"
     material_api_base_url: str = "http://127.0.0.1:8080"
     material_api_key: str = ""
+    # retrieval is the normal Agent path. static/stream are legacy generated-answer
+    # compatibility modes for old /api/v1/queryMaterial* services.
     material_api_mode: Literal["static", "stream", "retrieval"] = "retrieval"
     material_api_timeout: float = Field(default=180.0, gt=0)
     material_api_connect_timeout: float = Field(default=10.0, gt=0, le=120)
@@ -68,7 +69,12 @@ class Settings(BaseSettings):
     material_search_api_path: str = "/api/v1/searchMaterialDocs"
     material_search_max_content_chars: int = Field(default=1200, ge=200, le=20000)
     material_search_max_top_k: int = Field(default=8, ge=1, le=20)
-    material_local_project_path: Path = Path("../material_ai_project")
+
+    erp_inventory_endpoint: str = "http://192.168.96.139:8029/lak/open/tanaka/previewInventory"
+    erp_inventory_default_limit: int = Field(default=2000, ge=1, le=5000)
+    erp_inventory_timeout: float = Field(default=30.0, gt=0, le=300)
+    erp_inventory_connect_timeout: float = Field(default=10.0, gt=0, le=120)
+    erp_inventory_retries: int = Field(default=1, ge=0, le=5)
 
     session_max_messages: int = Field(default=20, ge=2, le=100)
     session_event_max_bytes: int = Field(default=10_000_000, ge=100_000, le=1_000_000_000)
@@ -125,7 +131,6 @@ class Settings(BaseSettings):
         return f"{self.material_api_base_url.rstrip('/')}{path}"
 
     @field_validator(
-        "material_local_project_path",
         "session_storage_dir",
         "log_file_path",
         "log_important_file_path",

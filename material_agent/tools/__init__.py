@@ -16,6 +16,12 @@ from .evidence import (
     build_retrieval_backend,
     normalize_fixed_symbols,
 )
+from .erp import (
+    ErpInventoryBackend,
+    QueryErpInventoryBatchTool,
+    QueryErpInventoryTool,
+    build_erp_inventory_backend,
+)
 from .material import MaterialBackend, MaterialQueryTool, build_material_backend
 from .skill import LoadSkillTool
 
@@ -36,6 +42,10 @@ __all__ = [
     "ValidateCodeGenerationResultTool",
     "build_retrieval_backend",
     "normalize_fixed_symbols",
+    "ErpInventoryBackend",
+    "QueryErpInventoryBatchTool",
+    "QueryErpInventoryTool",
+    "build_erp_inventory_backend",
     "MaterialBackend",
     "MaterialQueryTool",
     "build_material_backend",

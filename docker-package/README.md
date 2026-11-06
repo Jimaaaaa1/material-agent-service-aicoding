@@ -2,7 +2,7 @@
 
 这个目录只负责把当前 Agent 服务打成 Docker 镜像。它不会把你本机的 conda 环境 `flash_attn_env` 原样复制进镜像，因为 conda 环境通常包含很多调试包、缓存和深度学习依赖，镜像会非常大，也不利于部署。
 
-当前项目自己的运行依赖只有 FastAPI、OpenAI SDK、Pydantic、Uvicorn 等服务端依赖，所以默认生成的是轻量 CPU 服务镜像。模型服务、RAG 服务、CUDA、torch、flash-attn、FAISS、本地模型文件建议作为单独服务部署，然后本服务通过 HTTP 调用它们。
+当前项目自己的运行依赖只有 FastAPI、OpenAI SDK、Pydantic、Uvicorn 等服务端依赖，所以默认生成的是轻量 CPU 服务镜像。模型服务、提供 `/api/v1/searchMaterialDocs` 的资料检索服务、CUDA、torch、flash-attn、FAISS、本地模型文件建议作为单独服务部署，然后本服务通过 HTTP 调用它们。
 
 ## 文件说明
 
@@ -92,9 +92,9 @@ docker-package/build_image.sh --tag registry.example.com/material-agent-service:
 
 ## 运行容器
 
-### 本机联调：Agent 容器访问宿主机 RAG 服务
+### 本机联调：Agent 容器访问宿主机资料检索服务
 
-如果物料/RAG 服务启动在宿主机，例如：
+如果物料资料检索服务启动在宿主机，例如：
 
 ```text
 http://127.0.0.1:8080/api/v1/searchMaterialDocs
@@ -123,14 +123,13 @@ docker run --rm \
 此时 `.env` 可以继续使用宿主机地址：
 
 ```dotenv
-MATERIAL_TOOL_BACKEND=http
 MATERIAL_API_BASE_URL=http://127.0.0.1:8080
 MATERIAL_SEARCH_API_PATH=/api/v1/searchMaterialDocs
 ```
 
 参数含义：
 
-- `--network host`：让容器共享宿主机网络；容器内访问 `127.0.0.1:8080` 就是访问宿主机的 RAG 服务。
+- `--network host`：让容器共享宿主机网络；容器内访问 `127.0.0.1:8080` 就是访问宿主机的资料检索服务。
 - `--env-file .env`：把项目配置传进容器。
 - `-v material-agent-runtime:/app/runtime`：把会话数据放到 Docker volume，容器删除后数据仍保留。
 - `-v "$(pwd)/log:/app/log"`：把容器内日志目录挂载到当前项目的 `log/`，便于在宿主机直接查看日志文件。
@@ -144,7 +143,7 @@ MATERIAL_SEARCH_API_PATH=/api/v1/searchMaterialDocs
 curl http://127.0.0.1:8090/health/live
 ```
 
-### Bridge 网络：通过宿主机网关访问 RAG 服务
+### Bridge 网络：通过宿主机网关访问资料检索服务
 
 如果不能使用 `--network host`，可以保留端口映射，并把宿主机映射为 `host.docker.internal`：
 
@@ -161,12 +160,11 @@ docker run --rm \
 对应 `.env` 需要改成：
 
 ```dotenv
-MATERIAL_TOOL_BACKEND=http
 MATERIAL_API_BASE_URL=http://host.docker.internal:8080
 MATERIAL_SEARCH_API_PATH=/api/v1/searchMaterialDocs
 ```
 
-这种模式下，宿主机上的物料/RAG 服务建议监听 `0.0.0.0:8080`，不要只监听 `127.0.0.1:8080`。
+这种模式下，宿主机上的物料资料检索服务建议监听 `0.0.0.0:8080`，不要只监听 `127.0.0.1:8080`。
 
 ### 后台运行
 
@@ -182,6 +180,10 @@ docker run -d \
   -v material-agent-runtime:/app/runtime \
   -v "$(pwd)/log:/app/log" \
   material-agent-service:0.6.0
+```
+
+```bash
+docker run -d  --network host  --name material-agent-service  --env-file .env   -v material-agent-runtime:/app/runtime   -v "$(pwd)/log:/app/log"   material-agent-service:0.7.0
 ```
 
 如果使用 bridge 网络，则后台命令为：
@@ -254,23 +256,11 @@ docker exec -it material-agent-service sh
 ls -lh /app/log
 ```
 
-## 关于 MATERIAL_TOOL_BACKEND
+## 关于物料资料检索服务
 
-推荐容器部署使用：
+Agent 服务只通过 HTTP 调用外部物料资料检索服务，镜像保持轻量。新 Agent 主路径只要求该服务提供 `/api/v1/searchMaterialDocs` evidence contract。
 
-```dotenv
-MATERIAL_TOOL_BACKEND=http
-```
-
-这表示 Agent 服务通过 HTTP 调用外部物料/RAG 服务，镜像保持轻量。
-
-如果你配置成：
-
-```dotenv
-MATERIAL_TOOL_BACKEND=local
-```
-
-当前镜像不会自动包含 `../material_ai_project`，也不会包含 CUDA、torch、flash-attn、FAISS 或本地模型文件。脚本会给出提醒。这种模式更适合本地联调，不适合作为当前轻量镜像的默认部署方式。
+当前镜像不会自动包含原物料项目、CUDA、torch、flash-attn、FAISS 或本地模型文件。这些依赖应由独立的资料检索 API 服务承载。
 
 ## 常见问题
 

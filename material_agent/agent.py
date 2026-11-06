@@ -31,6 +31,8 @@ from material_agent.tools import (
     NormalizeMaterialCodesBatchTool,
     NormalizeMaterialCodeTool,
     ParseBomTableTool,
+    QueryErpInventoryBatchTool,
+    QueryErpInventoryTool,
     QueryMaterialBatchTool,
     ReviewBomRulesTool,
     SearchMaterialDocsTool,
@@ -39,6 +41,7 @@ from material_agent.tools import (
     ValidateBomBasicsTool,
     ValidateCodeGenerationResultTool,
     ValidateCodeResultTool,
+    build_erp_inventory_backend,
     build_material_backend,
     build_retrieval_backend,
 )
@@ -62,6 +65,7 @@ TOOL_LABELS = {
     "validate_bom_basics": "BOM 基础校验",
     "normalize_material_codes_batch": "BOM 编码批量规范化",
     "query_material_batch": "BOM 物料批量查询",
+    "query_erp_inventory_batch": "BOM ERP 库存批量查询",
     "review_bom_rules": "BOM 审批汇总",
     "normalize_material_code": "编码规范化",
     "search_material_docs": "知识库检索",
@@ -69,6 +73,7 @@ TOOL_LABELS = {
     "validate_code_generation_result": "编码生成结果校验",
     "query_material": "物料编码解析",
     "query_code": "物料编码生成",
+    "query_erp_inventory": "ERP 库存查询",
     "load_skill": "业务规范加载",
 }
 
@@ -86,6 +91,14 @@ def _required_current_turn_tools(
         for name in intent.required_tools
         if name in available_tools and name != "load_skill"
     ]
+
+
+def _missing_required_current_turn_tools(
+    required_tools: list[str],
+    trace: list[ToolTrace],
+) -> list[str]:
+    executed = {item.name for item in trace}
+    return [name for name in required_tools if name not in executed]
 
 
 def _preview_text(value: Any, limit: int = 160) -> str:
@@ -271,8 +284,9 @@ class AgentRuntime:
                 skill_root,
                 max_body_chars=settings.agent_skill_max_chars,
             )
-        material_backend = build_material_backend(settings)
         retrieval_backend = build_retrieval_backend(settings)
+        material_backend = build_material_backend(settings, retrieval_backend)
+        erp_inventory_backend = build_erp_inventory_backend(settings)
         evidence_store = EvidenceStore()
         tool_registry = ToolRegistry(enforce_skill_loading=True)
         tool_registry.register(
@@ -282,6 +296,12 @@ class AgentRuntime:
         tool_registry.register(ValidateBomBasicsTool())
         tool_registry.register(NormalizeMaterialCodesBatchTool())
         tool_registry.register(QueryMaterialBatchTool(material_backend))
+        tool_registry.register(
+            QueryErpInventoryBatchTool(
+                erp_inventory_backend,
+                default_limit=settings.erp_inventory_default_limit,
+            )
+        )
         tool_registry.register(ReviewBomRulesTool())
         tool_registry.register(NormalizeMaterialCodeTool())
         tool_registry.register(
@@ -295,6 +315,12 @@ class AgentRuntime:
         tool_registry.register(ValidateCodeGenerationResultTool(evidence_store))
         tool_registry.register(MaterialQueryTool("query_material", material_backend, evidence_store))
         tool_registry.register(MaterialQueryTool("query_code", material_backend, evidence_store))
+        tool_registry.register(
+            QueryErpInventoryTool(
+                erp_inventory_backend,
+                default_limit=settings.erp_inventory_default_limit,
+            )
+        )
         return tool_registry
 
     @classmethod
@@ -644,7 +670,7 @@ class AgentRuntime:
             "intent 必须是以下之一：bom_review, material_query, code_generation, code_correction, doc_search, general。\n"
             "根据用户真实目的选择最合适的 intent，并给出 confidence、requiredSkills、requiredTools、missingFields、reason。\n"
             "可用 Skill：material-bom-review, material-query, material-code-generation, material-code-correction, material-doc-search。\n"
-            "可用 Tool：parse_bom_table, validate_bom_basics, normalize_material_codes_batch, query_material_batch, review_bom_rules, query_material, query_code, normalize_material_code, search_material_docs, validate_code_result, validate_code_generation_result。\n"
+            "可用 Tool：parse_bom_table, validate_bom_basics, normalize_material_codes_batch, query_material_batch, query_erp_inventory_batch, review_bom_rules, query_material, query_code, query_erp_inventory, normalize_material_code, search_material_docs, validate_code_result, validate_code_generation_result。\n"
             "如果只是问候、闲聊、询问能力，intent=general。\n"
             "如果用户要求审批、审核、复核或检查 BOM，intent=bom_review。\n"
             "如果用户是在问已有型号/编码含义或参数，intent=material_query。\n"
@@ -1015,17 +1041,22 @@ class AgentRuntime:
                 },
             )
             if not tool_calls:
-                if required_current_turn_tools and not trace:
+                missing_required_tools = _missing_required_current_turn_tools(
+                    required_current_turn_tools,
+                    trace,
+                )
+                if missing_required_tools:
                     if not required_tool_retry_sent:
                         required_tool_retry_sent = True
                         logger.info(
-                            "Agent rejected direct material answer before required tool call",
+                            "Agent rejected direct material answer before required tool calls",
                             extra={
                                 "task_id": task_id,
                                 "session_id": session_id,
                                 "round": round_index,
                                 "intent": intent.name,
                                 "required_tools": required_current_turn_tools,
+                                "missing_required_tools": missing_required_tools,
                                 "content_chars": len(choice.content or ""),
                             },
                         )
@@ -1034,8 +1065,9 @@ class AgentRuntime:
                                 "role": "user",
                                 "content": (
                                     "当前问题属于物料业务事实查询，不能直接回答。"
-                                    "本轮必须先调用以下工具之一取得资料或业务结果，再基于本轮工具结果回答："
-                                    f"{', '.join(required_current_turn_tools)}。"
+                                    "本轮必须先调用以下所有必需工具取得资料、业务结果或 ERP 库存结果，再基于本轮工具结果回答。"
+                                    f"尚未调用：{', '.join(missing_required_tools)}。"
+                                    f"本轮必需工具全集：{', '.join(required_current_turn_tools)}。"
                                     "不要依赖历史对话、上一轮资料、模型记忆或行业常识生成结论。"
                                 ),
                             }
@@ -1053,7 +1085,7 @@ class AgentRuntime:
                         "本轮未取得物料资料或业务工具结果，无法给出可靠结论。"
                         "请稍后重试，或检查当前模型是否支持工具调用。"
                     )
-                    response_warnings.append("模型未按要求调用本轮必需工具，已阻止直接回答。")
+                    response_warnings.append("模型未按要求调用本轮全部必需工具，已阻止直接回答。")
                     result_type = "needs_review"
                     await self.sessions.append_turn(session_id, message, answer)
                     result = AgentResponse(
@@ -1076,12 +1108,13 @@ class AgentRuntime:
                         }
                     )
                     logger.warning(
-                        "Agent blocked direct material answer without required tool call",
+                        "Agent blocked direct material answer without required tool calls",
                         extra={
                             "task_id": task_id,
                             "session_id": session_id,
                             "intent": intent.name,
                             "required_tools": required_current_turn_tools,
+                            "missing_required_tools": missing_required_tools,
                             "duration_ms": int((time.perf_counter() - turn_started) * 1000),
                         },
                     )

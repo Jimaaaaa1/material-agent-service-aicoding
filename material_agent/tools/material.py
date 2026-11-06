@@ -3,9 +3,7 @@ from __future__ import annotations
 import json
 import inspect
 import logging
-import sys
 from abc import ABC, abstractmethod
-from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
 
 import httpx
@@ -201,7 +199,13 @@ def _apply_sse_event(
     return None
 
 
-class HttpMaterialBackend(MaterialBackend):
+class LegacyHttpMaterialQaBackend(MaterialBackend):
+    """Compatibility adapter for the old generated-answer material HTTP APIs.
+
+    New Agent flows should use RetrievalMaterialBackend so all references come
+    from the single /api/v1/searchMaterialDocs evidence contract.
+    """
+
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         timeout = httpx.Timeout(
@@ -341,73 +345,6 @@ class HttpMaterialBackend(MaterialBackend):
             references=references,
             error_code=None if (answer or references) else "empty_response",
             error_message=None if (answer or references) else "物料服务返回了空结果",
-        )
-
-
-class LocalMaterialBackend(MaterialBackend):
-    """Lazy adapter for the existing material project; model loading happens on first use."""
-
-    def __init__(self, project_path: Path) -> None:
-        self.project_path = project_path.resolve()
-        self._service: Any = None
-
-    def _load_service(self) -> Any:
-        if self._service is not None:
-            return self._service
-        if not self.project_path.exists():
-            raise RuntimeError(f"本地物料项目不存在：{self.project_path}")
-        project = str(self.project_path)
-        if project not in sys.path:
-            sys.path.insert(0, project)
-        from app.rag_service import rag_service
-
-        self._service = rag_service
-        return self._service
-
-    async def query(
-        self,
-        *,
-        question: str,
-        operation: Operation,
-        history: list[dict[str, str]] | None = None,
-        publish_stream_event: StreamEventPublisher | None = None,
-    ) -> MaterialToolResult:
-        del publish_stream_event
-        service = self._load_service()
-        try:
-            answer, docs = await service.generate_response(
-                question,
-                _visit_api(operation),
-                history=history or [],
-            )
-        except Exception as exc:
-            return MaterialToolResult(
-                ok=False,
-                operation=operation,
-                error_code="local_rag_error",
-                error_message=f"本地物料 RAG 调用失败：{exc}",
-            )
-
-        references = []
-        for doc in docs:
-            metadata = getattr(doc, "metadata", {}) or {}
-            relevance = str(metadata.get("relevance_score", "0")).rstrip("%")
-            try:
-                score = max(0, min(100, int(float(relevance))))
-            except ValueError:
-                score = 0
-            references.append(
-                MaterialReference(
-                    source=str(metadata.get("source", "unknown")),
-                    relevance=score,
-                    page=metadata.get("page") or metadata.get("page_number"),
-                )
-            )
-        return MaterialToolResult(
-            ok=True,
-            operation=operation,
-            answer=str(answer).split("</think>")[-1].strip(),
-            references=references,
         )
 
 
@@ -642,9 +579,25 @@ class MaterialQueryTool(Tool):
         await self.backend.aclose()
 
 
-def build_material_backend(settings: Settings) -> MaterialBackend:
+def build_material_backend(
+    settings: Settings,
+    retrieval_backend: RetrievalBackend | None = None,
+) -> MaterialBackend:
+    """Build the backend for high-level material tools.
+
+    In the normal Agent path, query_material/query_code are business tools over
+    the same evidence-search contract used by search_material_docs. static and
+    stream modes remain only for legacy generated-answer API compatibility.
+    """
+
     if settings.material_api_mode == "retrieval":
-        return RetrievalMaterialBackend(settings, build_retrieval_backend(settings))
-    if settings.material_tool_backend == "local":
-        return LocalMaterialBackend(settings.material_local_project_path)
-    return HttpMaterialBackend(settings)
+        return RetrievalMaterialBackend(
+            settings,
+            retrieval_backend or build_retrieval_backend(settings),
+        )
+    return LegacyHttpMaterialQaBackend(settings)
+
+
+# Backward-compatible names for tests or downstream imports that still refer to
+# the pre-consolidation backend classes.
+HttpMaterialBackend = LegacyHttpMaterialQaBackend
